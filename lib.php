@@ -968,7 +968,7 @@ class enrol_autoenrol_plugin extends enrol_plugin {
         $courseurl = course_get_url($course)->out(false);
 
         // Get the welcome message and its context.
-        list($message, $a) = \enrol_autoenrol\welcomemessage::get_welcomemessage($instance);
+        list($message, $a) = \enrol_autoenrol\welcomemessage::get_welcomemessage($instance, $user);
 
         if (trim($instance->customtext1) !== '') {
             if (strpos($message, '<') === false) {
