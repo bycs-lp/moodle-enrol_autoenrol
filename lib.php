@@ -665,6 +665,13 @@ class enrol_autoenrol_plugin extends enrol_plugin {
             $instance = reset($instances);
             $instanceid = $instance->id;
         } else {
+            if (($data->customint1 ?? null) == 1) {
+                $context = \context_course::instance($course->id);
+                $userid = $step->get_task()->get_userid();
+                if (!has_capability('enrol/autoenrol:method', $context, $userid)) {
+                    $data->customint1 = 0;
+                }
+            }
             $instanceid = $this->add_instance($course, (array)$data);
         }
         $step->set_mapping('enrol', $oldid, $instanceid);
