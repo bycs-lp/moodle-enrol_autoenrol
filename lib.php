@@ -665,6 +665,13 @@ class enrol_autoenrol_plugin extends enrol_plugin {
             $instance = reset($instances);
             $instanceid = $instance->id;
         } else {
+            if (($data->customint1 ?? null) == 1) {
+                $context = \context_course::instance($course->id);
+                $userid = $step->get_task()->get_userid();
+                if (!has_capability('enrol/autoenrol:method', $context, $userid)) {
+                    $data->customint1 = 0;
+                }
+            }
             $instanceid = $this->add_instance($course, (array)$data);
         }
         $step->set_mapping('enrol', $oldid, $instanceid);
@@ -1320,6 +1327,10 @@ class enrol_autoenrol_plugin extends enrol_plugin {
         $validroles = array_keys($this->extend_assignable_roles($context, $instance->roleid));
         $validexpirynotify = array_keys($this->get_expirynotify_options());
         $validenrolmethod = array_keys($this->get_enrolmethod_options());
+        // Only users with the method capability may switch an instance to enrolment on site login.
+        if (!has_capability('enrol/autoenrol:method', $context) && ($instance->customint1 ?? null) != 1) {
+            $validenrolmethod = array_diff($validenrolmethod, [1]);
+        }
         $validlongtimenosee = array_keys($this->get_longtimenosee_options());
         $validgroupon = array_keys($this->get_groupon_options());
         $validyesno = [0, 1];

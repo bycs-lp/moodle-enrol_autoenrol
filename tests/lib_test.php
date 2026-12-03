@@ -270,4 +270,152 @@ final class lib_test extends \advanced_testcase {
 
         return [$course, $instance, $teacher, $user];
     }
+
+    /**
+     * Build the submitted instance form data.
+     *
+     * @param int $method the "Enrol When" value
+     * @return array
+     */
+    private function get_form_data(int $method): array {
+        global $DB;
+        return [
+            'name' => '',
+            'status' => ENROL_INSTANCE_ENABLED,
+            'roleid' => $DB->get_field('role', 'id', ['shortname' => 'student']),
+            'enrolperiod' => 0,
+            'expirynotify' => 0,
+            'expirythreshold' => 86400,
+            'enrolstartdate' => 0,
+            'enrolenddate' => 0,
+            'customint1' => $method,
+            'customint3' => 0,
+            'customint4' => 0,
+            'customint5' => 0,
+            'customint6' => 0,
+            'customint7' => 0,
+            'customint8' => 0,
+            'customchar1' => '',
+            'customchar3' => '-',
+            'availabilityconditionsjson' => '',
+        ];
+    }
+
+    /**
+     * Users without enrol/autoenrol:method must not switch an instance to login enrolment.
+     *
+     * @covers ::enrol_autoenrol->edit_instance_validation
+     */
+    public function test_edit_instance_validation_rejects_login_method_without_capability(): void {
+        $this->resetAfterTest();
+        set_config('loginenrol', 1, 'enrol_autoenrol');
+        $course = $this->getDataGenerator()->create_course();
+        $teacher = $this->getDataGenerator()->create_and_enrol($course, 'editingteacher');
+        $context = context_course::instance($course->id);
+        $data = $this->get_form_data(1);
+        $instance = (object) ['id' => null, 'courseid' => $course->id, 'roleid' => $data['roleid'], 'customint1' => 0];
+        $this->setUser($teacher);
+
+        $errors = enrol_get_plugin('autoenrol')->edit_instance_validation($data, [], $instance, $context);
+
+        $this->assertArrayHasKey('customint1', $errors);
+    }
+
+    /**
+     * Managers may set login enrolment and teachers may keep an existing value.
+     *
+     * @covers ::enrol_autoenrol->edit_instance_validation
+     */
+    public function test_edit_instance_validation_accepts_login_method_with_capability(): void {
+        $this->resetAfterTest();
+        set_config('loginenrol', 1, 'enrol_autoenrol');
+        $course = $this->getDataGenerator()->create_course();
+        $manager = $this->getDataGenerator()->create_and_enrol($course, 'manager');
+        $teacher = $this->getDataGenerator()->create_and_enrol($course, 'editingteacher');
+        $context = context_course::instance($course->id);
+        $plugin = enrol_get_plugin('autoenrol');
+        $data = $this->get_form_data(1);
+
+        $this->setUser($manager);
+        $instance = (object) ['id' => null, 'courseid' => $course->id, 'roleid' => $data['roleid'], 'customint1' => 0];
+        $this->assertSame([], $plugin->edit_instance_validation($data, [], $instance, $context));
+
+        $this->setUser($teacher);
+        $instance = (object) ['id' => 1, 'courseid' => $course->id, 'roleid' => $data['roleid'], 'customint1' => 1];
+        $this->assertSame([], $plugin->edit_instance_validation($data, [], $instance, $context));
+    }
+
+    /**
+     * A course restore run by a teacher without enrol/autoenrol:method must not create a login instance.
+     *
+     * @covers ::enrol_autoenrol->restore_instance
+     */
+    public function test_restore_instance_clamps_login_method_without_capability(): void {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/backup/util/includes/backup_includes.php');
+        require_once($CFG->dirroot . '/backup/util/includes/restore_includes.php');
+
+        $this->resetAfterTest();
+        set_config('loginenrol', 1, 'enrol_autoenrol');
+        set_config('enrol_plugins_enabled', 'manual,autoenrol');
+
+        $generator = $this->getDataGenerator();
+        $studentrole = $DB->get_record('role', ['shortname' => 'student'], '*', MUST_EXIST);
+
+        // Source course with a login time autoenrol instance.
+        $source = $generator->create_course();
+        $plugin = enrol_get_plugin('autoenrol');
+        $plugin->add_instance($source, [
+            'status' => ENROL_INSTANCE_ENABLED,
+            'roleid' => $studentrole->id,
+            'customint1' => 1,
+        ]);
+
+        // Target course with a teacher who lacks enrol/autoenrol:method.
+        $target = $generator->create_course();
+        $teacher = $generator->create_and_enrol($target, 'editingteacher');
+        $targetcontext = context_course::instance($target->id);
+        $this->assertTrue(has_capability('moodle/restore:restorecourse', $targetcontext, $teacher->id));
+        $this->assertFalse(has_capability('enrol/autoenrol:method', $targetcontext, $teacher->id));
+
+        // Back up the source course as an administrator.
+        $this->setAdminUser();
+        $backupid = 'zztestrestoreautoenrol';
+        $bc = new \backup_controller(
+            \backup::TYPE_1COURSE,
+            $source->id,
+            \backup::FORMAT_MOODLE,
+            \backup::INTERACTIVE_NO,
+            \backup::MODE_GENERAL,
+            get_admin()->id
+        );
+        $bc->get_plan()->get_setting('users')->set_value(false);
+        $bc->execute_plan();
+        $backupfile = $bc->get_results()['backup_destination'];
+        $bc->destroy();
+
+        $tempdir = make_backup_temp_directory($backupid);
+        $packer = get_file_packer('application/vnd.moodle.backup');
+        $backupfile->extract_to_pathname($packer, $tempdir);
+
+        // Restore into the target course as the teacher, including enrolment methods.
+        $rc = new \restore_controller(
+            $backupid,
+            $target->id,
+            \backup::INTERACTIVE_NO,
+            \backup::MODE_GENERAL,
+            $teacher->id,
+            \backup::TARGET_EXISTING_ADDING
+        );
+        $rc->get_plan()->get_setting('users')->set_value(false);
+        $rc->get_plan()->get_setting('enrolments')->set_value(\backup::ENROL_ALWAYS);
+        $this->assertTrue($rc->execute_precheck());
+        $rc->execute_plan();
+        $rc->destroy();
+
+        $instances = $DB->get_records('enrol', ['courseid' => $target->id, 'enrol' => 'autoenrol']);
+        $this->assertCount(1, $instances);
+        $restored = reset($instances);
+        $this->assertEquals(0, $restored->customint1);
+    }
 }
